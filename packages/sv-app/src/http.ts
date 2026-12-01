@@ -4,7 +4,7 @@
  * 全部注册在 `ctx.webServer`（与 dsh 的 /api 传输相互独立；本 profile
  * 默认只绑定 127.0.0.1，局域网部署需要自行加反向代理与鉴权）。
  */
-import { open, readdir, readFile, stat } from 'node:fs/promises'
+import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -74,6 +74,19 @@ const LOG_FILE_RE = /^[A-Za-z0-9._-]{1,64}\.log$/
 const LOG_PAGE_SIZE_MAX = 200
 /** 文件预览单次读取上限，超出部分截断。 */
 const FILE_PREVIEW_BYTES = 512 * 1024
+
+/** 本地配图接口的体积上限，避免把超大文件塞进回答。 */
+const IMAGE_SERVE_BYTES_MAX = 32 * 1024 * 1024
+
+/** 本地配图接口允许的类型；与前端 Markdown 识别保持一致。 */
+const IMAGE_SERVE_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.avif': 'image/avif',
+}
 
 type SvLogLevel = 'error' | 'warn' | 'info'
 
@@ -1653,6 +1666,53 @@ export function registerSvRoutes(
         text,
         truncated,
       })
+      return
+    }
+
+    // GET /sv/api/image —— 读取工作区内的图片，供回答里用相对路径引用的配图显示
+    if (req.method === 'GET' && path === '/sv/api/image') {
+      const raw = new URL(req.url ?? '/', 'http://sv.local').searchParams.get('path') ?? ''
+      const requested = raw.trim()
+      if (requested.length === 0) {
+        sendJson(res, 400, { error: 'path 不能为空' })
+        return
+      }
+      const root = await realpath(process.cwd())
+      const target = isAbsolute(requested) ? resolve(requested) : resolve(root, requested)
+      const mediaType = IMAGE_SERVE_TYPES[extname(target).toLowerCase()]
+      if (mediaType === undefined) {
+        sendJson(res, 415, { error: '仅支持 png / jpg / webp / gif / avif 图片' })
+        return
+      }
+      let info
+      try {
+        info = await stat(target)
+      } catch {
+        sendJson(res, 404, { error: '图片不存在' })
+        return
+      }
+      if (!info.isFile()) {
+        sendJson(res, 400, { error: '不是文件' })
+        return
+      }
+      const realTarget = await realpath(target)
+      const rel = relative(root, realTarget)
+      if (rel.startsWith('..') || isAbsolute(rel)) {
+        sendJson(res, 403, { error: '只能读取工作区内的图片' })
+        return
+      }
+      if (info.size > IMAGE_SERVE_BYTES_MAX) {
+        sendJson(res, 413, { error: '图片超过 32MB' })
+        return
+      }
+      const buffer = await readFile(target)
+      res.writeHead(200, {
+        'content-type': mediaType,
+        'content-length': String(buffer.length),
+        'cache-control': 'private, max-age=60',
+        'x-content-type-options': 'nosniff',
+      })
+      res.end(buffer)
       return
     }
 

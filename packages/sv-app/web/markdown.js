@@ -22,6 +22,32 @@ function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, char => ESCAPES[char])
 }
 
+/** 工作区图片扩展名；与后端 /sv/api/image 支持的格式保持一致。 */
+const LOCAL_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif)(?:[?#]|$)/i
+
+/**
+ * 工作区相对路径 → 本地配图接口。
+ * 入参已被 HTML 转义，需要先还原尖括号与 &amp;；带协议（javascript: 等）一律拒绝。
+ */
+function workspaceImageSrc(dest) {
+  const plain = dest.trim()
+    .replace(/^&lt;/, '')
+    .replace(/&gt;$/, '')
+    .replace(/&amp;/g, '&')
+  if (!LOCAL_IMAGE_EXT_RE.test(plain)) return undefined
+  if (/^[a-z][\w+.-]*:/i.test(plain)) return undefined
+  return `/sv/api/image?path=${encodeURIComponent(plain)}`
+}
+
+/** 图片地址：http(s) 原样使用，工作区图片改走本地配图接口。 */
+function imageSrc(dest) {
+  const trimmed = dest.trim()
+  const bare = trimmed.replace(/^&lt;/, '').replace(/&gt;$/, '')
+  if (/^https?:\/\//i.test(bare)) return bare
+  if (trimmed.startsWith('/sv/api/image?')) return trimmed
+  return workspaceImageSrc(trimmed)
+}
+
 /** 行内格式：代码 > 链接 > 粗体 > 斜体 > 删除线。 */
 function renderInline(raw) {
   const codes = []
@@ -34,15 +60,22 @@ function renderInline(raw) {
 
   text = escapeHtml(text)
 
-  // 图片先于链接处理，避免 ![说明](地址) 被当成普通链接；只允许 http(s)。
-  text = text.replace(
-    /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g,
-    (_, alt, url) => `<img src="${url}" alt="${alt}" class="md-image" loading="lazy" referrerpolicy="no-referrer">`,
-  )
+  // 图片先于链接处理，避免 ![说明](地址) 被当成普通链接；http(s) 与工作区图片都支持。
+  text = text.replace(/!\[([^\]]*)\]\(([^)]*)\)/g, (match, alt, dest) => {
+    const src = imageSrc(dest)
+    if (src === undefined) return match
+    return `<img src="${src}" alt="${alt}" class="md-image" loading="lazy" referrerpolicy="no-referrer">`
+  })
   text = text.replace(
     /\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g,
     (_, label, url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`,
   )
+  // 工作区图片文件链接：点击后用本地配图接口打开
+  text = text.replace(/\[([^\]]+)\]\(([^)]*)\)/g, (match, label, dest) => {
+    const src = workspaceImageSrc(dest)
+    if (src === undefined) return match
+    return `<a href="${src}" target="_blank" rel="noopener noreferrer">${label}</a>`
+  })
   text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
   text = text.replace(/__([^_]+)__/g, '<strong>$1</strong>')
   text = text.replace(/~~([^~]+)~~/g, '<del>$1</del>')

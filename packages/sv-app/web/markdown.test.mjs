@@ -60,10 +60,31 @@ test('snake_case 不会被斜体化', () => {
   assert.ok(html.includes('snake_case_name'))
 })
 
-test('图片：仅渲染 http(s) 地址，且先于链接处理', () => {
+test('图片：http(s) 与工作区相对路径都能渲染，且先于链接处理', () => {
   const html = render('![示意图](https://example.com/a.png)')
   assert.match(html, /<img src="https:\/\/example.com\/a.png" alt="示意图" class="md-image" loading="lazy" referrerpolicy="no-referrer">/)
   assert.ok(!html.includes('<a '))
   const unsafe = render('![x](javascript:alert(1))')
   assert.ok(!unsafe.includes('<img'))
+})
+
+test('图片：工作区相对路径改写为本地配图接口', () => {
+  const html = render('![天安门](天安门图片/01.jpg)')
+  assert.match(
+    html,
+    /<img src="\/sv\/api\/image\?path=%E5%A4%A9%E5%AE%89%E9%97%A8%E5%9B%BE%E7%89%87%2F01\.jpg" alt="天安门"/,
+  )
+  const angle = render('![城楼](<天安门图片/02 长安街.jpg>)')
+  assert.match(
+    angle,
+    /<img src="\/sv\/api\/image\?path=%E5%A4%A9%E5%AE%89%E9%97%A8%E5%9B%BE%E7%89%87%2F02%20%E9%95%BF%E5%AE%89%E8%A1%97\.jpg"/,
+  )
+})
+
+test('链接：工作区图片文件指向本地配图接口', () => {
+  const html = render('[雪后天安门](天安门图片/05.jpg)')
+  assert.match(
+    html,
+    /<a href="\/sv\/api\/image\?path=%E5%A4%A9%E5%AE%89%E9%97%A8%E5%9B%BE%E7%89%87%2F05\.jpg" target="_blank" rel="noopener noreferrer">雪后天安门<\/a>/,
+  )
 })

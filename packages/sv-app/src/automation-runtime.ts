@@ -23,7 +23,8 @@ import { svError } from './log.ts'
 
 const DEFAULT_INTERVAL_MS = 30_000
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000
-const DEFAULT_PROMPT_TIMEOUT_MS = 120_000
+/** prompt 类任务要联网搜索并生成汇总，2 分钟常在最后生成阶段被截断，默认放宽到 5 分钟。 */
+const DEFAULT_PROMPT_TIMEOUT_MS = 300_000
 const MAX_BODY = 5000
 
 export type AutomationPromptRunner = (automation: Automation, signal: AbortSignal) => Promise<string>

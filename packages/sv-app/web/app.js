@@ -90,6 +90,8 @@ let inboxCache = []
 let inboxKindFilter = ''
 let inboxUnreadOnly = false
 let inboxUnread = 0
+/** 已展开的收件箱条目 id：列表因 SSE 刷新重建时保持展开状态。 */
+const inboxExpanded = new Set()
 /** 知识库缓存：文档列表、检索结果与当前打开的文档详情。 */
 let knowledgeDocs = []
 let knowledgeHits = []
@@ -902,6 +904,29 @@ function truncateOneLine(text, max = 64) {
   return s.length > max ? s.slice(0, max) + '…' : s
 }
 
+/** 工作区图片扩展名；与后端 /sv/api/image 支持的格式保持一致。 */
+const APP_LOCAL_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif)(?:[?#]|$)/i
+
+/** 工作区相对路径 → 本地配图接口；非图片或带协议（javascript: 等）返回 undefined。 */
+function appWorkspaceImageSrc(dest) {
+  const plain = String(dest ?? '').trim()
+    .replace(/^&lt;/, '')
+    .replace(/&gt;$/, '')
+    .replace(/&amp;/g, '&')
+  if (!APP_LOCAL_IMAGE_EXT_RE.test(plain)) return undefined
+  if (/^[a-z][\w+.-]*:/i.test(plain)) return undefined
+  return `/sv/api/image?path=${encodeURIComponent(plain)}`
+}
+
+/** 图片地址：http(s) 原样使用，工作区图片改走本地配图接口。 */
+function appImageSrc(dest) {
+  const trimmed = String(dest ?? '').trim()
+  const bare = trimmed.replace(/^&lt;/, '').replace(/&gt;$/, '')
+  if (/^https?:\/\//i.test(bare)) return bare
+  if (trimmed.startsWith('/sv/api/image?')) return trimmed
+  return appWorkspaceImageSrc(trimmed)
+}
+
 /** 极简 Markdown 渲染：围栏代码、行内代码、粗体、链接、标题、表格、引用、列表、段落。 */
 function renderMarkdown(text) {
   const fences = []
@@ -913,10 +938,19 @@ function renderMarkdown(text) {
   })
   s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>')
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-  // 图片：只允许 http(s) 地址，点击可查看大图
-  s = s.replace(/!\[([^\]]*)\]\((https?:[^)\s]+)\)/g,
-    (_m, alt, url) => `<img class="msg-image" src="${url}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer">`)
+  // 图片：http(s) 与工作区相对路径均可，点击可查看大图
+  s = s.replace(/!\[([^\]]*)\]\(([^)]*)\)/g, (_m, alt, dest) => {
+    const src = appImageSrc(dest)
+    if (src === undefined) return _m
+    return `<img class="msg-image" src="${src}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer">`
+  })
   s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+  // 工作区图片文件链接：点击后用本地配图接口打开
+  s = s.replace(/\[([^\]]+)\]\(([^)]*)\)/g, (_m, label, dest) => {
+    const src = appWorkspaceImageSrc(dest)
+    if (src === undefined) return _m
+    return `<a href="${src}" target="_blank" rel="noopener noreferrer">${label}</a>`
+  })
   // 知识库引用：[标题](sv-knowledge:<docId>) → 可点击，打开知识原文。
   s = s.replace(/\[([^\]]+)\]\(sv-knowledge:([A-Za-z0-9-]+)\)/g,
     (_m, label, docId) => `<a href="#" class="knowledge-cite" data-doc-id="${docId}" title="打开知识原文">${label}</a>`)
@@ -5056,7 +5090,8 @@ function inboxNode(item) {
 
   const body = document.createElement('div')
   body.className = 'inbox-body'
-  body.hidden = true
+  const expanded = inboxExpanded.has(item.id)
+  body.hidden = !expanded
   body.innerHTML = renderMarkdown(item.body && item.body.length > 0 ? item.body : '（无正文）')
   main.appendChild(body)
 
@@ -5065,12 +5100,15 @@ function inboxNode(item) {
   const toggle = document.createElement('button')
   toggle.type = 'button'
   toggle.className = 'panel-act inbox-toggle'
-  toggle.textContent = '展开'
+  toggle.textContent = expanded ? '收起' : '展开'
   toggle.addEventListener('click', (event) => {
     event.stopPropagation()
-    body.hidden = !body.hidden
-    toggle.textContent = body.hidden ? '展开' : '收起'
-    if (!body.hidden && !item.read) {
+    const willExpand = body.hidden
+    body.hidden = !willExpand
+    if (willExpand) inboxExpanded.add(item.id)
+    else inboxExpanded.delete(item.id)
+    toggle.textContent = willExpand ? '收起' : '展开'
+    if (willExpand && !item.read) {
       el.classList.remove('unread')
       void setInboxRead(item, true, false)
     }

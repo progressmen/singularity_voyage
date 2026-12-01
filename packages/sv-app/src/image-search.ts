@@ -21,7 +21,10 @@ export interface ImageHit {
 /** 单页抓取超时：搜索结果再多也不拖住整轮回答。 */
 const PAGE_TIMEOUT_MS = 6000
 
-/** 明显不是正文配图的地址片段（图标、头像、统计像素等）。 */
+/**
+ * 明显不是正文配图的地址片段（图标、头像、统计像素、站点装饰等）。
+ * 中文站点常把按钮/备案/版权图放在正文附近，地址里会带中文，匹配前会先解码。
+ */
 const BLOCKED_URL_PARTS = [
   'sprite',
   'logo',
@@ -39,10 +42,38 @@ const BLOCKED_URL_PARTS = [
   'sharepic',
   'qrcode',
   'qr_code',
+  // 站点导航、分享、备案、版权与懒加载占位图
+  'banner',
+  'btn',
+  'button',
+  'share',
+  'weixin',
+  'wechat',
+  '公众号',
+  '二维码',
+  'beian',
+  '备案',
+  'gongan',
+  '公安',
+  'copyright',
+  '版权',
+  'loading',
+  'lazyload',
+  'lazy-load',
+  // 站点静态资源与常见装饰文件名（arrow2.png、copy_py2.png、unsubscribe-blue.png、QQ2019... 等）
+  'static/',
+  'arrow',
+  'copy_',
+  'copy-',
+  'unsubscribe',
+  'qq',
 ]
 
 /** 常见位图格式；只接受能在浏览器里直接展示的类型。 */
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif)(?:[?#]|$)/i
+
+/** 照片常用格式；同尺寸时优先于 png/gif 等站点素材。 */
+const PHOTO_EXT_RE = /\.(jpe?g|webp)(?:[?#]|$)/i
 
 /** 解析标签属性，返回小写键名到值的映射。 */
 function parseAttrs(tag: string): Record<string, string> {
@@ -69,30 +100,69 @@ export function resolveImageUrl(raw: string, pageUrl: string): string | undefine
   }
 }
 
+/** 小写并解码 URL，便于命中中文与百分号编码的站点装饰片段。 */
+function normalizeForMatch(url: string): string {
+  const lower = url.toLowerCase()
+  try {
+    return decodeURIComponent(lower)
+  } catch {
+    return lower
+  }
+}
+
 /** 是否为可用的正文配图地址。 */
 export function isUsableImageUrl(url: string): boolean {
-  const lower = url.toLowerCase()
+  const lower = normalizeForMatch(url)
   if (lower.includes('/favicon') || lower.includes('favicon.')) return false
   if (!IMAGE_EXT_RE.test(lower) && !/[?&](?:image|img|pic|url)=/i.test(lower)) return false
   return !BLOCKED_URL_PARTS.some(part => lower.includes(part))
 }
 
+/** 正文候选图及其尺寸信息，用于打分排序。 */
+interface ContentImage {
+  url: string
+  /** 尺寸估算：宽高都已知时取面积，只知宽度时按正方形估算。 */
+  size: number
+  /** 是否为 jpg/webp 等照片格式。 */
+  photo: boolean
+  /** 页面中的先后顺序，用于同分时保持自然顺序。 */
+  order: number
+}
+
+/** 从 srcset 中挑选最大的候选图；优先 width 描述符，其次像素密度。 */
+function pickLargestSrcset(srcset: string | undefined): { url: string; width?: number } | undefined {
+  if (srcset === undefined) return undefined
+  let best: { url: string; rank: number; width?: number } | undefined
+  for (const entry of srcset.split(',')) {
+    const [url, descriptor] = entry.trim().split(/\s+/)
+    if (url === undefined || url.length === 0) continue
+    const widthMatch = descriptor?.match(/^(\d+)w$/i)
+    const densityMatch = descriptor?.match(/^(\d+(?:\.\d+)?)x$/i)
+    const width = widthMatch?.[1] === undefined ? undefined : Number(widthMatch[1])
+    const rank = width ?? (densityMatch?.[1] === undefined ? 0 : Number(densityMatch[1]) * 1000)
+    if (best === undefined || rank > best.rank) {
+      best = { url, rank, ...(width === undefined ? {} : { width }) }
+    }
+  }
+  return best
+}
+
 /**
- * 从 HTML 提取候选图片：og:image / twitter:image / 正文 img 依次兜底。
+ * 从 HTML 提取候选图片：og:image / twitter:image 优先，正文图片按尺寸与格式排序。
  * @param html - 网页 HTML。
  * @param pageUrl - 重定向后的最终地址，用于补全相对路径。
  * @returns 去重后的绝对图片地址（最多 4 个）。
  */
 export function extractPageImages(html: string, pageUrl: string): string[] {
-  const found: string[] = []
+  const metaImages: string[] = []
+  const contentImages: ContentImage[] = []
   const seen = new Set<string>()
-  const push = (raw: string | undefined): boolean => {
-    if (raw === undefined) return false
+  const add = (raw: string | undefined): string | undefined => {
+    if (raw === undefined) return undefined
     const url = resolveImageUrl(raw, pageUrl)
-    if (url === undefined || seen.has(url) || !isUsableImageUrl(url)) return false
+    if (url === undefined || seen.has(url) || !isUsableImageUrl(url)) return undefined
     seen.add(url)
-    found.push(url)
-    return true
+    return url
   }
 
   // 1) 社交卡片封面图：通常就是页面的主图
@@ -101,32 +171,50 @@ export function extractPageImages(html: string, pageUrl: string): string[] {
     const key = (attrs.property ?? attrs.name ?? '').toLowerCase()
     if (key === 'og:image' || key === 'og:image:url' || key === 'og:image:secure_url'
       || key === 'twitter:image' || key === 'twitter:image:src') {
-      push(attrs.content)
+      const url = add(attrs.content)
+      if (url !== undefined) metaImages.push(url)
     }
-    if (found.length >= 4) return found
+    if (metaImages.length >= 4) break
   }
 
   // 2) <link rel="image_src">
   for (const tag of html.match(/<link\b[^>]*>/gi) ?? []) {
     const attrs = parseAttrs(tag)
-    if ((attrs.rel ?? '').toLowerCase() === 'image_src') push(attrs.href)
-    if (found.length >= 4) return found
+    if ((attrs.rel ?? '').toLowerCase() === 'image_src') {
+      const url = add(attrs.href)
+      if (url !== undefined) metaImages.push(url)
+    }
+    if (metaImages.length >= 4) break
   }
 
-  // 3) 正文图片：优先 src，其次 srcset 的第一段
+  // 3) 正文图片：过滤小图与站点装饰，收集后按尺寸降序、照片格式优先
   for (const tag of html.match(/<img\b[^>]*>/gi) ?? []) {
     const attrs = parseAttrs(tag)
-    const width = Number(attrs.width ?? 0)
+    const srcset = pickLargestSrcset(attrs.srcset ?? attrs['data-srcset'])
+    const width = Number(attrs.width ?? 0) || srcset?.width || 0
     const height = Number(attrs.height ?? 0)
     if (width > 0 && width < 120) continue
     if (height > 0 && height < 90) continue
-    const src = attrs.src ?? attrs['data-src'] ?? attrs['data-original']
-    const srcset = attrs.srcset ?? attrs['data-srcset']
-    const candidate = src ?? srcset?.split(',')[0]?.trim().split(/\s+/)[0]
-    if (push(candidate) && found.length >= 4) break
+    let url: string | undefined
+    // src 可能是懒加载占位图；依次尝试常见懒加载属性与 srcset 最大图
+    for (const raw of [attrs.src, attrs['data-src'], attrs['data-original'], srcset?.url]) {
+      if (raw === undefined || raw.trim().startsWith('data:')) continue
+      url = add(raw)
+      if (url !== undefined) break
+    }
+    if (url === undefined) continue
+    contentImages.push({
+      url,
+      size: width > 0 ? width * (height > 0 ? height : width) : 0,
+      photo: PHOTO_EXT_RE.test(url),
+      order: contentImages.length,
+    })
   }
 
-  return found
+  contentImages.sort((a, b) =>
+    b.size - a.size || Number(b.photo) - Number(a.photo) || a.order - b.order)
+
+  return [...metaImages, ...contentImages.map(item => item.url)].slice(0, 4)
 }
 
 /** 抓取单个网页并提取图片；失败按无图处理。 */

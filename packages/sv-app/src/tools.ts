@@ -514,7 +514,7 @@ function automationToolView(entry: Automation): {
 export function registerImageTools(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: 'image_search',
-    description: '搜索可直接用于回答配图的网络图片：检索相关网页并提取封面图/正文图，返回可写进 Markdown 的图片地址。回答涉及产品外观、菜品、人物、地点、场景等更适合看图说明的内容时，先调用它再配图。',
+    description: '搜索可直接用于回答配图的网络图片：检索相关网页并提取封面图/正文图，返回可写进 Markdown 的图片地址。单轮最多调用 2 次（优先 1 次），拿到结果后直接挑选配图，不要用 bash/curl 下载或用 read_image 逐张核验。',
     parameters: {
       query: { type: 'string', required: true, description: '图片主题（尽量包含主体与限定词）' },
       count: { type: 'integer', description: '返回图片数，默认 4，最多 8' },

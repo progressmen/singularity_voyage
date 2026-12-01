@@ -436,6 +436,11 @@ export async function apply(ctx: Context, config: Partial<Config> = {}): Promise
   ctx.effect(() => () => briefing.stop())
 
   // 自动化执行器：到期扫描；prompt 类型用隔离 Agent，web/keyword 走 ctx.web.fetch。
+  // prompt 任务默认 5 分钟；可用 SV_AUTOMATION_PROMPT_TIMEOUT_MS 覆盖（毫秒）。
+  const promptTimeoutEnv = Number(process.env.SV_AUTOMATION_PROMPT_TIMEOUT_MS ?? '')
+  const promptTimeoutMs = Number.isFinite(promptTimeoutEnv) && promptTimeoutEnv > 0
+    ? promptTimeoutEnv
+    : undefined
   const automationService = new AutomationService({
     store: automations,
     inbox,
@@ -443,6 +448,7 @@ export async function apply(ctx: Context, config: Partial<Config> = {}): Promise
     config: () => store.automations,
     fetchPage: (url, signal) => fetchUrlPage(ctx, url, signal),
     runPrompt: createAutomationPromptRunner(ctx, store),
+    ...(promptTimeoutMs === undefined ? {} : { promptTimeoutMs }),
     log: (event, fields) => {
       if (event.endsWith('_failed')) ctx.logger.warn(svLog('automation', event, fields))
       else ctx.logger.info(svLog('automation', event, fields))
@@ -464,7 +470,7 @@ export async function apply(ctx: Context, config: Partial<Config> = {}): Promise
     name: 'sv:answer-images',
     order: 9530,
     interpolate: false,
-    text: () => '回答配图：正文涉及产品外观、菜品、人物、地点、场景、图表截图等更适合看图说明的内容时，先调用 image_search 搜索相关图片，再从返回结果里挑选 1-3 张，用 Markdown 图片语法 ![中文短语说明](图片地址) 插到相关段落后。image_search 没有返回结果时就只写文字，不要自己编造、拼接或猜测图片地址，也不要引用需要登录的地址。',
+    text: () => '回答配图：正文涉及产品外观、菜品、人物、地点、场景、图表截图等更适合看图说明的内容时，最多调用 2 次 image_search（优先 1 次），从返回结果里挑选 1-3 张，用 Markdown 图片语法 ![中文短语说明](图片地址) 插到相关段落后。仅为配图时，不要用 bash/curl 下载图片，也不要用 read_image 逐张核验；直接选择与主题最接近的图片作答（用户明确要求保存/下载图片时才落盘）。返回结果不理想时最多补搜 1 次，仍不理想就只写文字，不要自己编造、拼接或猜测图片地址，也不要引用需要登录的地址。',
   })
 
   // 每轮 Prompt 组装时注入记忆与待办（system-prompt 注册表，作用于全部会话）。

@@ -1,4 +1,6 @@
 node_modules/
+# pnpm 在项目盘符根部的包缓存（仓库内残留副本不入库）
+.pnpm-store/
 lib/
 .venv/
 __pycache__/

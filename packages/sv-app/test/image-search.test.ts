@@ -50,3 +50,49 @@ test('extractPageImages：最多返回 4 张', () => {
   const html = Array.from({ length: 8 }, (_, index) => `<img src="/p/${index}.jpg" width="600">`).join('')
   assert.equal(extractPageImages(html, 'https://example.com/').length, 4)
 })
+
+test('extractPageImages：过滤 banner、备案、版权、按钮与分享图', () => {
+  const html = `
+    <img src="/images/banner_01.jpg" width="1200" height="400">
+    <img src="/images/%E7%89%88%E6%9D%83-2023.png" width="300" height="100">
+    <img src="/images/beiantubiao20231014.png" width="200" height="60">
+    <img src="/images/jianyi_btn.png" width="150" height="40">
+    <img src="/images/share_weixin_img.jpg" width="400" height="300">
+    <img src="/photos/real.jpg" width="1000" height="600">`
+  assert.deepEqual(
+    extractPageImages(html, 'https://example.com/news/1.html'),
+    ['https://example.com/photos/real.jpg'],
+  )
+})
+
+test('extractPageImages：过滤 static、arrow、copy、unsubscribe、QQ 等素材', () => {
+  const html = `
+    <img src="https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png">
+    <img src="/images/arrow2.png">
+    <img src="/images/copy_py2.png">
+    <img src="/images/unsubscribe-blue.png">
+    <img src="/images/QQ20190711-1.png">
+    <img src="/photos/tiananmen.jpg" width="800" height="600">`
+  assert.deepEqual(
+    extractPageImages(html, 'https://example.com/'),
+    ['https://example.com/photos/tiananmen.jpg'],
+  )
+})
+
+test('extractPageImages：正文图按尺寸排序，而不是 DOM 顺序', () => {
+  const html = `
+    <img src="/photos/thumb.jpg" width="300" height="200">
+    <img src="/photos/large.jpg" width="1200" height="800">`
+  assert.deepEqual(
+    extractPageImages(html, 'https://example.com/'),
+    ['https://example.com/photos/large.jpg', 'https://example.com/photos/thumb.jpg'],
+  )
+})
+
+test('extractPageImages：srcset 取最大候选图', () => {
+  const html = '<img srcset="/p/small.jpg 480w, /p/large.jpg 1200w" width="480" height="320">'
+  assert.deepEqual(
+    extractPageImages(html, 'https://example.com/'),
+    ['https://example.com/p/large.jpg'],
+  )
+})
