@@ -1238,6 +1238,13 @@ dialog.confirm::backdrop { background: rgba(0, 0, 0, 0.55); }
 .file-preview-status { color: var(--text-dim); font-size: 13px; padding: 6px 0; }
 .file-preview-status.error { color: var(--danger); }
 
+/* 收件箱消息弹窗：复用文件预览布局，尺寸更紧凑 */
+dialog.inbox-dialog {
+  width: min(760px, 92vw);
+  height: min(72vh, 680px);
+}
+.inbox-item { cursor: pointer; }
+
 /* ── 响应式 ───────────────────────────────────────────── */
 .sidebar-backdrop { display: none; }
 @media (max-width: 1000px) {

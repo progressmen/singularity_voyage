@@ -90,8 +90,6 @@ let inboxCache = []
 let inboxKindFilter = ''
 let inboxUnreadOnly = false
 let inboxUnread = 0
-/** 已展开的收件箱条目 id：列表因 SSE 刷新重建时保持展开状态。 */
-const inboxExpanded = new Set()
 /** 知识库缓存：文档列表、检索结果与当前打开的文档详情。 */
 let knowledgeDocs = []
 let knowledgeHits = []
@@ -5071,6 +5069,8 @@ function renderInbox() {
 function inboxNode(item) {
   const el = document.createElement('div')
   el.className = 'task-item inbox-item' + (item.read ? '' : ' unread')
+  el.dataset.inboxId = item.id
+  el.addEventListener('click', () => void openInboxDialog(item, el))
 
   const main = document.createElement('div')
   main.className = 'task-main'
@@ -5088,32 +5088,8 @@ function inboxNode(item) {
   head.append(kind, title, time)
   main.appendChild(head)
 
-  const body = document.createElement('div')
-  body.className = 'inbox-body'
-  const expanded = inboxExpanded.has(item.id)
-  body.hidden = !expanded
-  body.innerHTML = renderMarkdown(item.body && item.body.length > 0 ? item.body : '（无正文）')
-  main.appendChild(body)
-
   const meta = document.createElement('div')
   meta.className = 'task-meta'
-  const toggle = document.createElement('button')
-  toggle.type = 'button'
-  toggle.className = 'panel-act inbox-toggle'
-  toggle.textContent = expanded ? '收起' : '展开'
-  toggle.addEventListener('click', (event) => {
-    event.stopPropagation()
-    const willExpand = body.hidden
-    body.hidden = !willExpand
-    if (willExpand) inboxExpanded.add(item.id)
-    else inboxExpanded.delete(item.id)
-    toggle.textContent = willExpand ? '收起' : '展开'
-    if (willExpand && !item.read) {
-      el.classList.remove('unread')
-      void setInboxRead(item, true, false)
-    }
-  })
-  meta.appendChild(toggle)
   if (typeof item.sessionId === 'string' && item.sessionId.length > 0) {
     const open = document.createElement('button')
     open.type = 'button'
@@ -5135,16 +5111,37 @@ function inboxNode(item) {
   read.className = 'panel-act'
   read.title = item.read ? '标记未读' : '标记已读'
   read.textContent = item.read ? '↺' : '✓'
-  read.addEventListener('click', () => void setInboxRead(item, !item.read, true))
+  read.addEventListener('click', (event) => {
+    event.stopPropagation()
+    void setInboxRead(item, !item.read, true)
+  })
   const remove = document.createElement('button')
   remove.type = 'button'
   remove.className = 'panel-act danger'
   remove.title = '删除'
   remove.textContent = '✕'
-  remove.addEventListener('click', () => void deleteInbox(item))
+  remove.addEventListener('click', (event) => {
+    event.stopPropagation()
+    void deleteInbox(item)
+  })
   actions.append(read, remove)
   el.appendChild(actions)
   return el
+}
+
+/** 打开收件箱消息弹窗；未读消息在打开时标记已读。 */
+function openInboxDialog(item, node) {
+  const dialog = $('inbox-dialog')
+  $('inbox-dialog-title').textContent = item.title
+  $('inbox-dialog-meta').textContent = `${INBOX_KIND_LABELS[item.kind] ?? item.kind} · ${fmtDue(item.createdAt)}`
+  const body = $('inbox-dialog-body')
+  body.innerHTML = `<div class="file-preview-md">${renderMarkdown(item.body && item.body.length > 0 ? item.body : '（无正文）')}</div>`
+  body.scrollTop = 0
+  if (!dialog.open) dialog.showModal()
+  if (!item.read) {
+    node.classList.remove('unread')
+    void setInboxRead(item, true, false)
+  }
 }
 
 async function setInboxRead(item, read, rerender) {
@@ -6413,6 +6410,11 @@ $('file-preview').addEventListener('click', (event) => {
 // 图片大图预览：点击任意位置关闭；关闭后释放 src，避免继续占用解码资源
 $('image-preview').addEventListener('click', () => $('image-preview').close())
 $('image-preview').addEventListener('close', () => $('image-preview-img').removeAttribute('src'))
+$('inbox-dialog-close').addEventListener('click', () => $('inbox-dialog').close())
+$('inbox-dialog').addEventListener('click', (event) => {
+  if (event.target === $('inbox-dialog')) $('inbox-dialog').close()
+})
+$('inbox-dialog').addEventListener('close', () => { $('inbox-dialog-body').innerHTML = '' })
 // 图片加载失败时隐藏，避免留下破图占位
 $('messages').addEventListener('error', (event) => {
   const target = event.target
